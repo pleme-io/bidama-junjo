@@ -40,17 +40,59 @@ def insert_with(cmp, x, xs)
 end
 
 @doc """
-sort_with(cmp, xs) orders xs by cmp, stably, by insertion; cmp answers -1, 0
-or 1.
+sort_with(cmp, xs) orders xs by cmp, stably, by merging sorted halves; cmp
+answers -1, 0 or 1. Halves already in order are joined as they are.
 
     sort_with(compare, [3, 1, 2]) #=> [1, 2, 3]
 """
 def sort_with(cmp, xs)
-  if is_empty(xs)
-    []
+  n = size(xs)
+  if n < 2
+    xs
   else
-    insert_with(cmp, first(xs), sort_with(cmp, rest(xs)))
+    h = floor(n / 2)
+    merged(cmp, sort_with(cmp, take(h, xs)), sort_with(cmp, drop(h, xs)))
   end
+end
+
+@doc """
+merged(cmp, a, b) is two lists sorted by cmp as one; a tie takes from the left
+list, which is what makes a merge sort stable. It nests no deeper for a longer
+list.
+
+    merged(compare, [1, 4], [2, 3]) #=> [1, 2, 3, 4]
+"""
+def merged(cmp, a, b)
+  if is_empty(a)
+    b
+  elsif is_empty(b)
+    a
+  elsif cmp(last(a), first(b)) <= 0
+    append(a, b)
+  else
+    from_either(cmp, a, b)
+  end
+end
+
+def from_either(cmp, a, b)
+  i = cell(0)
+  j = cell(0)
+  n = size(a)
+  m = size(b)
+  map(
+    fn(_k)
+      p = cell_get(i)
+      q = cell_get(j)
+      if q == m or p < n and cmp(a[p], b[q]) <= 0
+        cell_put(i, p + 1)
+        a[p]
+      else
+        cell_put(j, q + 1)
+        b[q]
+      end
+    end,
+    range(n + m)
+  )
 end
 
 @doc """
@@ -216,27 +258,11 @@ Ties take from the left list, which is what makes a merge sort stable.
     merge_sorted([], []) #=> []
 """
 def merge_sorted(a, b)
-  if is_empty(a)
-    b
-  elsif is_empty(b)
-    a
-  elsif compare(first(a), first(b)) <= 0
-    cons(first(a), merge_sorted(rest(a), b))
-  else
-    cons(first(b), merge_sorted(a, rest(b)))
-  end
+  merged(compare, a, b)
 end
 
 def merge_sorted_by(key, a, b)
-  if is_empty(a)
-    b
-  elsif is_empty(b)
-    a
-  elsif compare(key(first(a)), key(first(b))) <= 0
-    cons(first(a), merge_sorted_by(key, rest(a), b))
-  else
-    cons(first(b), merge_sorted_by(key, a, rest(b)))
-  end
+  merged((x, y) -> compare(key(x), key(y)), a, b)
 end
 
 def is_sorted_by(key, xs)
@@ -288,23 +314,13 @@ end
 merge_sort: Merge sort: split, sort each half, merge. Also stable, since merge_sorted
 breaks ties toward the left half.
 
-It is a second way to sort, which `sort` is tested against. Its halves are
-sorted one after the other, so it nests less deeply than `sort_with`, and
-merge_sorted still goes one level deeper for each item.
+It is `sort_with` by `compare`, a second way to sort, which `sort` is tested
+against.
 
     merge_sort([]) #=> []
 """
 def merge_sort(xs)
-  if size(xs) < 2
-    if is_empty(xs)
-      []
-    else
-      xs
-    end
-  else
-    h = floor(size(xs) / 2)
-    merge_sorted(merge_sort(take(h, xs)), merge_sort(drop(h, xs)))
-  end
+  sort_with(compare, xs)
 end
 
 @doc """
@@ -942,6 +958,19 @@ test "merge joins two sorted lists and keeps the left on ties"
   assert merge([1], []) == [1]
   assert merge([], []) == []
   assert merge([1, 1], [1]) == [1, 1, 1]
+end
+
+test "sort_with is stable, and as deep for a long list as for a short one"
+  tens = (a, b) -> compare(floor(a / 10), floor(b / 10))
+  assert sort_with(tens, [21, 13, 25, 11, 5]) == [5, 13, 11, 21, 25]
+  assert sort_with(tens, [11, 13, 11]) == [11, 13, 11]
+  xs = map((i) -> (i * 7919 + 13) % 10007, range(5000))
+  assert sort_with(compare, xs) == sort(xs)
+  assert merged(tens, [], [2, 1]) == [2, 1]
+  assert merged(tens, [2, 1], []) == [2, 1]
+  assert merged(tens, [12, 11], [13, 5]) == [12, 11, 13, 5]
+  assert merge_sorted(range(5000), range(5000)) ==
+    sort(append(range(5000), range(5000)))
 end
 
 test "insert_with and sort_with order by the comparator given"
