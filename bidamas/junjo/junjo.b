@@ -1,11 +1,10 @@
 @moduledoc """
 junjo (順序) — ordering: sorting, searching, selection.
 
-Sorting lives in blue rather than being borrowed, because the interpreter's
-own `sort-by` is not reachable from blue's surface — a hyphen lexes as an
-operator. The constraint turned out to be worth something: a distribution
-that implements its own sort can state its properties, and insertion sort is
-stable, so equal elements keep their input order.
+Sorting is done by the runtime's own stable sort, `sort_keyed`. The sorts
+written in blue say what it must answer: a test holds the two to the same
+order, and they still sort what the native one refuses, such as a list with a
+NaN in it.
 
     rank([]) #=> []
 """
@@ -60,17 +59,36 @@ sort: items in ascending order; stable.
     sort([]) #=> []
 """
 def sort(xs)
-  sort_with(compare, xs)
+  natively(xs, () -> sort_keyed((x) -> x, xs), () -> sort_with(compare, xs))
 end
 
 @doc """
-sort_by: NOT stable, unlike `sort` above — the header's stability claim covers the
-insertion sort, and this is a partition sort. Equal keys come back reversed
-(measured), because every later element that ties with the pivot lands in
-`smaller` and therefore in front of it. Use `sort_stable_by` where the key is
-not the whole value.
+natively: what the runtime's own sort answers, or `other` for a list it refuses and for one too short to need it.
+
+    natively([2, 1], () -> sort_keyed((x) -> x, [2, 1]), () -> []) #=> [1, 2]
+"""
+def natively(xs, native, other)
+  if is_empty(xs) or is_empty(rest(xs))
+    other()
+  else
+    native() rescue other()
+  end
+end
+
+@doc """
+sort_by: NOT stable, unlike `sort` above: equal keys come back in reverse of
+their input order. Use `sort_stable_by` where the key is not the whole value.
 """
 def sort_by(key, xs)
+  natively(xs, () -> sort_keyed(key, reverse(xs)), () -> partitioned(key, xs))
+end
+
+@doc """
+partitioned: a partition sort. A later item that ties with the pivot lands in front of it, so equal keys come back reversed.
+
+    partitioned((p) -> p[0], [[1, "a"], [1, "b"]]) #=> [[1, "b"], [1, "a"]]
+"""
+def partitioned(key, xs)
   if is_empty(xs)
     []
   else
@@ -78,7 +96,7 @@ def sort_by(key, xs)
     tail = rest(xs)
     smaller = filter((y) -> compare(key(y), key(pivot)) <= 0, tail)
     larger = filter((y) -> compare(key(y), key(pivot)) > 0, tail)
-    append(append(sort_by(key, smaller), [pivot]), sort_by(key, larger))
+    append(append(partitioned(key, smaller), [pivot]), partitioned(key, larger))
   end
 end
 
@@ -259,27 +277,20 @@ BEFORE it. That is fine when the key is the whole value, and wrong the moment
 a record carries anything the key does not look at.
 """
 def sort_stable_by(key, xs)
-  sort_with((a, b) -> compare(key(a), key(b)), xs)
+  natively(
+    xs,
+    () -> sort_keyed(key, xs),
+    () -> sort_with((a, b) -> compare(key(a), key(b)), xs)
+  )
 end
 
 @doc """
 merge_sort: Merge sort: split, sort each half, merge. Also stable, since merge_sorted
 breaks ties toward the left half.
 
-It exists for DEPTH, not for elegance. `sort` nests insert_ordered inside its
-own recursion, so the deepest point is roughly 2n frames; merge_sort's is
-roughly n + log2(n), because the halves are sorted one after the other rather
-than one inside the other. Measured on this runtime with a reversed input:
-`sort` sorts 300 and overflows the stack at 400, merge_sort sorts 500 and
-overflows at 600. Both are still bounded by merge_sorted's own O(n) recursion,
-so this buys a constant factor, not an asymptote.
-
-That difference is deliberately NOT asserted below. A blue `test` runs on the
-main thread under `blue test` but on a 2 MiB Rust TEST thread under `cargo
-test`, where the same `sort` call overflows at 100 rather than 400 — and a
-stack overflow ABORTS the process, so one oversized test would take all 17
-packages down with it rather than failing one assertion. Every test in this
-file is sized for the smaller budget.
+It is a second way to sort, which `sort` is tested against. Its halves are
+sorted one after the other, so it nests less deeply than `sort_with`, and
+merge_sorted still goes one level deeper for each item.
 
     merge_sort([]) #=> []
 """
@@ -510,6 +521,79 @@ the order exists, and this is what makes it usable. Stable, by insertion.
 """
 def sort_lists(xss)
   sort_with(compare_lists, xss)
+end
+
+def told(f)
+  f()
+rescue e
+  e.kind
+end
+
+def drawn(seed, n)
+  second(
+    reduce(
+      fn(acc, _i)
+        s = (acc[0] * 1_103_515_245 + 12345) % 2_147_483_648
+        [s, cons(floor(s / 65536), acc[1])]
+      end,
+      [seed, []],
+      range(n)
+    )
+  )
+end
+
+test "the native sorts answer what the sorts written in blue answer"
+  itself = (x) -> x
+  huge = 1.0e308 * 10
+  odd = [
+    [],
+    nil,
+    "",
+    "ab",
+    {},
+    5,
+    [nil],
+    [[1]],
+    [1, "a"],
+    [nil, 1],
+    [[2], [1]],
+    [huge - huge, 1, 2],
+    [2, huge - huge, 1],
+    [true, false],
+    [1, 1.0, 0.5, 1],
+    [9_007_199_254_740_993, 9007199254740992.0, 9_007_199_254_740_992],
+    ["é", "z", "", "e"],
+    %i[b a]
+  ]
+  few = map((i) -> map((x) -> x % 7, drawn(i + 1, i)), range(40))
+  map(
+    fn(xs)
+      same = (f, g) -> assert to_s(told(f)) == to_s(told(g))
+      same(() -> sort(xs), () -> sort_with(compare, xs))
+      same(() -> sort_by(itself, xs), () -> partitioned(itself, xs))
+    end,
+    append(odd, few)
+  )
+end
+
+test "equal keys keep the order each sort promises"
+  map(
+    fn(n)
+      xs = map((x) -> [x % 5, x], drawn(n + 3, n))
+      key = (p) -> p[0]
+      by_key = (a, b) -> compare(key(a), key(b))
+      assert sort_stable_by(key, xs) == sort_with(by_key, xs)
+      assert sort_by(key, xs) == partitioned(key, xs)
+    end,
+    range(40)
+  )
+end
+
+test "a long list sorts, in order or reversed, and nothing is lost"
+  xs = range(5000)
+  assert sort(reverse(xs)) == xs
+  assert sort_by((x) -> x, xs) == xs
+  assert sort_stable_by((x) -> -x, xs) == reverse(xs)
 end
 
 test "sort orders, is idempotent, and handles the small cases"
